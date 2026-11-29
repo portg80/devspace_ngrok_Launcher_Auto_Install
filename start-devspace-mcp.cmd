@@ -53,7 +53,7 @@ try {
     New-Item -ItemType Directory -Path $RuntimeDir -Force | Out-Null
 }
 $RuntimeStatePath = Join-Path $RuntimeDir 'runtime.json'
-$ScriptVersion = '2.5.5'
+$ScriptVersion = '2.5.8'
 
 try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false) } catch {}
 try { [Console]::InputEncoding  = New-Object Text.UTF8Encoding($false) } catch {}
@@ -115,8 +115,8 @@ $script:TunnelStdErr = $null
 $script:BridgeProcess = $null
 $script:BridgeStdOut = $null
 $script:BridgeStdErr = $null
-$script:BridgePort = 7677
-$script:HealthPort = 7680
+$script:BridgePort = 0
+$script:HealthPort = 0
 $script:RuntimeKey = $null
 $script:SelectedAdminKey = ''
 $script:RuntimeKeyChanged = $false
@@ -411,7 +411,10 @@ try {
     foreach (`$listener in @(`$listeners)) {
         `$ownerPid = [int]`$listener.OwningProcess
         if (`$ownerPid -gt 0 -and `$ownerPid -ne `$PID) {
-            try { Stop-Process -Id `$ownerPid -Force -ErrorAction SilentlyContinue } catch {}
+            `$owner = Get-CimInstance Win32_Process -Filter "ProcessId=`$ownerPid" -ErrorAction SilentlyContinue
+            if (`$owner -and `$owner.CommandLine -match '(?i)@waishnav[\\/]+devspace') {
+                try { Stop-Process -Id `$ownerPid -Force -ErrorAction SilentlyContinue } catch {}
+            }
         }
     }
 } catch {}
@@ -1750,9 +1753,10 @@ function Resolve-SharedRuntimeKey {
     Write-Rule 'OPENAI SECURE MCP TUNNEL — API-КЛЮЧ'
     Show-RuntimeKeyHelp
     $old = Get-DotEnvValue -Name 'CONTROL_PLANE_API_KEY'
+    $newKey = ''
     if ($old) {
         Write-SavedAccent ('Найден сохраненный CONTROL_PLANE_API_KEY: {0}.' -f (Format-MaskedApiKey -Value $old))
-        Write-SavedAccent 'Enter — оставить; R — заменить; B — назад.'
+        Write-SavedAccent 'Enter — оставить; вставьте новый ключ; R — заменить; B — назад.'
         while ($true) {
             $choice = (Read-HostWithoutTranscript 'Ключ').Trim()
             if ($choice -eq '' -or $choice -match '^(?i:k|keep)$') {
@@ -1762,16 +1766,17 @@ function Resolve-SharedRuntimeKey {
             }
             if ($choice -match '^(?i:b|back|назад)$') { return $false }
             if ($choice -match '^(?i:r|replace|з|заменить)$') { break }
-            Write-Warn 'Выберите Enter, R или B.'
+            if ($choice -match '^sk-') { $newKey = $choice; break }
+            Write-Warn 'Вставьте API-ключ или выберите Enter, R или B.'
         }
     } else {
         Write-Warn 'В локальном .env нет CONTROL_PLANE_API_KEY.'
         Write-Info 'Введите Runtime API key, он сохранится только в .env рядом с CMD.'
     }
     while ($true) {
-        $newKey = Read-VisibleKey -Prompt 'Runtime API key (Enter = отмена)'
+        if (-not $newKey) { $newKey = Read-VisibleKey -Prompt 'Runtime API key (Enter = отмена)' }
         if (-not $newKey) { return $false }
-        if ($newKey -match '\s') { Write-Warn 'В ключе не должно быть пробелов или переносов строк.'; continue }
+        if ($newKey -match '\s') { Write-Warn 'В ключе не должно быть пробелов или переносов строк.'; $newKey = ''; continue }
         if ($old -and $newKey -cne $old) { $script:RuntimeKeyChanged = $true }
         Save-DotEnvValue -Name 'CONTROL_PLANE_API_KEY' -Value $newKey
         $script:RuntimeKey = $newKey
@@ -1964,12 +1969,13 @@ function Resolve-RegistrationScope {
 function Resolve-AdminCreateKey {
     param([switch]$RequireReplacement, [switch]$Optional)
     $existing = Get-DotEnvValue -Name 'OPENAI_ADMIN_KEY'
+    $newKey = ''
     if ($existing) {
         Write-SavedAccent ('Найден сохраненный OPENAI_ADMIN_KEY: {0}.' -f (Format-MaskedApiKey -Value $existing))
         if ($RequireReplacement) {
             Write-Warn 'Предыдущая попытка отклонена. Введите другой Admin API key или отмените.'
         } else {
-            Write-SavedAccent 'Enter — оставить; R — заменить; B — назад.'
+            Write-SavedAccent 'Enter — оставить; вставьте новый ключ; R — заменить; B — назад.'
             while ($true) {
                 $choice = (Read-HostWithoutTranscript 'Admin API key').Trim()
                 if ($choice -eq '') { return $existing }
@@ -1978,14 +1984,15 @@ function Resolve-AdminCreateKey {
                     return ''
                 }
                 if ($choice -match '^(?i:r|replace|з|заменить)$') { break }
-                Write-Warn 'Выберите Enter, R или B.'
+                if ($choice -match '^sk-') { $newKey = $choice; break }
+                Write-Warn 'Вставьте API-ключ или выберите Enter, R или B.'
             }
         }
     } else {
         Write-Warn 'В локальном .env нет OPENAI_ADMIN_KEY.'
         if ($Optional) {
             Write-Info 'Для уже существующего туннеля admin-ключ необязателен.'
-            Write-SavedAccent 'Enter — пропустить; R — ввести ключ; B — назад.'
+            Write-SavedAccent 'Вставьте Admin API key; Enter — пропустить; R — ввод; B — назад.'
             while ($true) {
                 $choice = (Read-HostWithoutTranscript 'Admin API key').Trim()
                 if ($choice -eq '') { return '' }
@@ -1994,18 +2001,20 @@ function Resolve-AdminCreateKey {
                     return ''
                 }
                 if ($choice -match '^(?i:r|replace|з|заменить)$') { break }
-                Write-Warn 'Выберите Enter, R или B.'
+                if ($choice -match '^sk-') { $newKey = $choice; break }
+                Write-Warn 'Вставьте API-ключ или выберите Enter, R или B.'
             }
         } else {
             Write-Info 'Для создания нового туннеля введите Admin API key.'
         }
     }
     while ($true) {
-        $newKey = Read-VisibleKey -Prompt 'Новый Admin API key (Enter = отмена)'
+        if (-not $newKey) { $newKey = Read-VisibleKey -Prompt 'Новый Admin API key (Enter = отмена)' }
         if (-not $newKey) { return '' }
-        if ($newKey -match '\s') { Write-Warn 'В ключе не должно быть пробелов или переносов строк.'; continue }
+        if ($newKey -match '\s') { Write-Warn 'В ключе не должно быть пробелов или переносов строк.'; $newKey = ''; continue }
         if ($existing -and $newKey -ceq $existing -and $RequireReplacement) {
             Write-Warn 'Это тот же отклонённый ключ. Введите другой или отмените.'
+            $newKey = ''
             continue
         }
         if ($existing -and $newKey -cne $existing) { $script:AdminKeyChanged = $true }
@@ -2773,12 +2782,105 @@ function Initialize-DevSpaceInteractive {
     Write-Ok 'DevSpace инициализирован; разрешённые Project Roots настроены.'
 }
 
-function Set-DevSpacePublicUrl {
-    param([string]$PublicOrigin)
-    $cmd = Get-DevSpaceCommand
-    $quoted = Escape-BashSingleQuote $PublicOrigin
-    Write-Info "Записываю publicBaseUrl = $PublicOrigin"
-    Invoke-GitBash -Command ("{0} config set publicBaseUrl {1}" -f $cmd, $quoted) | Out-Null
+function Set-DevSpaceLocalEndpoint {
+    $configDir = if ($env:DEVSPACE_CONFIG_DIR) { $env:DEVSPACE_CONFIG_DIR } else { Join-Path $env:USERPROFILE '.devspace' }
+    $configPath = Join-Path $configDir 'config.jsonc'
+    if (-not (Test-Path -LiteralPath $configPath)) { $configPath = Join-Path $configDir 'config.json' }
+    if (-not (Test-Path -LiteralPath $configPath)) { throw 'Конфигурация DevSpace не найдена.' }
+    $node = Get-CommandPath -Name 'node.exe'
+    if (-not $node) { throw 'Node.js не найден.' }
+    $id = [guid]::NewGuid().ToString('N')
+    $helper = Join-Path $RuntimeDir "devspace-endpoint-$id.js"
+    $temp = "$configPath.tmp.$id"
+    $backup = "$configPath.bak.$id"
+    $origin = "http://127.0.0.1:$Port"
+    $replaced = $false
+    $verified = $false
+    try {
+        $js = @'
+const fs = require('node:fs');
+const [source, target, portText] = process.argv.slice(2);
+const port = Number(portText);
+if (!Number.isInteger(port) || port < 49152 || port > 65535) throw new Error('Invalid local port');
+let text = fs.readFileSync(source, 'utf8');
+// Tokenize JSONC without interpreting comments or strings as property names.
+function parse() {
+  const tokens = [];
+  const re = /\s+|\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|[{}\[\]:,]|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/gy;
+  let pos = 0;
+  while (pos < text.length) {
+    re.lastIndex = pos;
+    const m = re.exec(text);
+    if (!m) throw new Error('Invalid JSONC at offset ' + pos);
+    const raw = m[0];
+    if (!/^\s|^\/\//.test(raw) && !raw.startsWith('/*')) tokens.push({raw, start: pos, end: re.lastIndex});
+    pos = re.lastIndex;
+  }
+  let i = 0;
+  function take(raw) { const t = tokens[i++]; if (!t || (raw && t.raw !== raw)) throw new Error('Invalid JSONC structure'); return t; }
+  function value() {
+    const t = take();
+    if (t.raw === '{' || t.raw === '[') {
+      const object = t.raw === '{', close = object ? '}' : ']';
+      const entries = new Map(); let last = null, trailing = false;
+      while (tokens[i]?.raw !== close) {
+        if (object) {
+          const key = JSON.parse(take().raw); if (typeof key !== 'string' || entries.has(key)) throw new Error('Invalid or duplicate JSONC key');
+          take(':'); last = value(); entries.set(key, last);
+        } else last = value();
+        trailing = tokens[i]?.raw === ',';
+        if (!trailing) break;
+        take(',');
+      }
+      const end = take(close);
+      return {start:t.start,end:end.end,object,entries,last,trailing};
+    }
+    JSON.parse(t.raw); return {start:t.start,end:t.end,object:false};
+  }
+  const root = value(); if (i !== tokens.length || !root.object) throw new Error('Invalid config root'); return root;
+}
+function set(parent, key, val) {
+  const old = parent.entries.get(key), encoded = JSON.stringify(val);
+  if (old) text = text.slice(0,old.start) + encoded + text.slice(old.end);
+  else {
+    // Insert at the opening brace so trailing commas and comments remain intact.
+    const pos = parent.start + 1;
+    text = text.slice(0,pos) + '\n    ' + JSON.stringify(key) + ': ' + encoded + (parent.entries.size ? ',' : '') + text.slice(pos);
+  }
+}
+let root = parse();
+if (!root.entries.has('server')) set(root,'server',{});
+for (const [key,val] of Object.entries({host:'127.0.0.1',port,publicBaseUrl:`http://127.0.0.1:${port}`})) {
+  const server = parse().entries.get('server');
+  if (!server?.object) throw new Error('server must be an object');
+  set(server,key,val);
+}
+parse();
+fs.writeFileSync(target,text,'utf8');
+'@
+        [IO.File]::WriteAllText($helper, $js, (New-Object Text.UTF8Encoding($false)))
+        & $node $helper $configPath $temp ([string]$Port)
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $temp)) { throw 'Не удалось подготовить конфигурацию DevSpace.' }
+        [IO.File]::Replace($temp, $configPath, $backup)
+        $replaced = $true
+        $cfg = Get-DevSpaceResolvedConfig
+        $server = Get-SafePropertyValue -Object $cfg -Name 'server'
+        if ((Get-SafePropertyValue -Object $server -Name 'host') -ne '127.0.0.1' -or
+            (Get-SafePropertyValue -Object $server -Name 'port') -ne $Port -or
+            (Get-SafePropertyValue -Object $server -Name 'publicBaseUrl') -ne $origin) {
+            throw "DevSpace не подтвердил конфигурацию локального адреса $origin."
+        }
+        $verified = $true
+        Write-Ok "Локальный адрес DevSpace: $origin"
+    } catch {
+        if ($replaced -and (Test-Path -LiteralPath $backup)) {
+            Copy-Item -LiteralPath $backup -Destination $configPath -Force -ErrorAction Stop
+        }
+        throw
+    } finally {
+        Remove-Item -LiteralPath $helper,$temp -Force -ErrorAction SilentlyContinue
+        if ($verified) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }
+    }
 }
 
 function Invoke-DevSpaceDoctor {
@@ -2833,34 +2935,54 @@ function Save-Settings {
 
 
 
-function Test-DevSpacePort {
-    try {
-        $listeners = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
-        if (-not $listeners) { return }
-        foreach ($l in $listeners) {
-            $ownerPid = $l.OwningProcess
-            $p = Get-CimInstance Win32_Process -Filter "ProcessId=$ownerPid" -ErrorAction SilentlyContinue
-            if ($p -and $p.CommandLine -match '(?i)devspace') {
-                Write-Warn "Найден старый DevSpace на порту $Port (PID $ownerPid). Останавливаю его."
-                Stop-Process -Id $ownerPid -Force -ErrorAction Stop
-            } else {
-                $name = if ($p) { $p.Name } else { 'неизвестный процесс' }
-                throw "Порт $Port уже занят процессом $name (PID $ownerPid). Освободите порт и запустите скрипт снова."
-            }
+# Probe explicit private/dynamic ports; Windows may have a custom ephemeral range.
+function Get-FreeLocalPort {
+    param([int[]]$Exclude = @())
+    $first = 49152
+    $last = 65535
+    $count = $last - $first + 1
+    $start = Get-Random -Minimum 0 -Maximum $count
+    for ($attempt = 0; $attempt -lt $count; $attempt++) {
+        $candidate = [int]($first + (($start + $attempt) % $count))
+        if ($candidate -in $Exclude) { continue }
+        if (Test-LocalPortAvailable -LocalPort $candidate) {
+            return $candidate
         }
+    }
+    throw 'Не удалось открыть ни один локальный TCP-порт в диапазоне 49152–65535.'
+}
+
+function Test-LocalPortAvailable {
+    param([int]$LocalPort)
+    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $LocalPort)
+    try {
+        $listener.Server.ExclusiveAddressUse = $true
+        $listener.Start()
+        return $true
     } catch {
-        if ($_.Exception.Message -match 'Порт') { throw }
-        Write-Warn "Не удалось проверить порт $Port через Get-NetTCPConnection: $($_.Exception.Message)"
+        $cause = $_.Exception
+        while ($cause -and -not ($cause -is [System.Net.Sockets.SocketException])) { $cause = $cause.InnerException }
+        if ($cause -and ($cause.SocketErrorCode -in @([System.Net.Sockets.SocketError]::AddressAlreadyInUse, [System.Net.Sockets.SocketError]::AccessDenied))) { return $false }
+        throw
+    } finally { $listener.Stop() }
+}
+
+function Test-DevSpacePort {
+    if (-not (Test-LocalPortAvailable -LocalPort $Port)) {
+        throw "Локальный порт $Port занят или недоступен."
     }
 }
 
-
-
-
-
-
-
-
+function Test-PortConflictLogs {
+    param([string[]]$Paths)
+    foreach ($path in $Paths) {
+        if ($path -and (Test-Path -LiteralPath $path)) {
+            $output = Get-Content -LiteralPath $path -Raw -ErrorAction SilentlyContinue
+            if ($output -match '(?i)EADDRINUSE|EACCES|WSAEACCES|address already in use|forbidden by its access permissions|Only one usage of each socket address') { return $true }
+        }
+    }
+    return $false
+}
 
 function Show-ConnectionCard {
     param([string]$TunnelId)
@@ -2965,7 +3087,10 @@ function Stop-DevSpaceServerBackground {
                     foreach ($entry in @($listener)) {
                         $ownerPid = [int]$entry.OwningProcess
                         if ($ownerPid -gt 0 -and $ownerPid -ne $PID) {
-                            try { Stop-Process -Id $ownerPid -Force -ErrorAction SilentlyContinue } catch {}
+                            $owner = Get-CimInstance Win32_Process -Filter "ProcessId=$ownerPid" -ErrorAction SilentlyContinue
+                            if ($owner -and (Test-IsDevSpaceServerProcess -CimProcess $owner)) {
+                                try { Stop-Process -Id $ownerPid -Force -ErrorAction SilentlyContinue } catch {}
+                            }
                         }
                     }
                 }
@@ -3000,7 +3125,7 @@ function Show-DevSpaceServerFailureLogs {
 
 function Start-DevSpaceServerBackground {
     Test-DevSpacePort
-    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
     $script:DevSpaceStdOut = Join-Path $LogDir "devspace-serve-$stamp.stdout.log"
     $script:DevSpaceStdErr = Join-Path $LogDir "devspace-serve-$stamp.stderr.log"
     $cmd = Get-DevSpaceCommand
@@ -3050,10 +3175,14 @@ function Start-DevSpaceServerBackground {
         }
 
         $listener = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
-        if ($listener) {
+        $listener = @($listener | Where-Object {
+            $owner = Get-CimInstance Win32_Process -Filter "ProcessId=$($_.OwningProcess)" -ErrorAction SilentlyContinue
+            Test-IsDevSpaceServerProcess -CimProcess $owner
+        })
+        if ($listener.Count -gt 0) {
             # Attach the actual listener to our Job Object when Windows permits
             # it. Failure is non-fatal because watchdog already tracks the Bash
-            # process tree and also clears any remaining listener on port 7676.
+            # process tree and also clears the DevSpace listener.
             $listenerPids = @($listener | Select-Object -ExpandProperty OwningProcess -Unique)
             foreach ($listenerPid in $listenerPids) {
                 if ($listenerPid -and ($listenerPid -ne $PID)) {
@@ -3162,8 +3291,8 @@ function Start-DevSpaceOAuthBridge {
 const http = require('node:http');
 const { createHash, randomBytes } = require('node:crypto');
 const { URL, URLSearchParams } = require('node:url');
-const upstream = new URL(process.env.DEVSPACE_BRIDGE_UPSTREAM || 'http://127.0.0.1:7676');
-const port = Number(process.env.DEVSPACE_BRIDGE_PORT || '7677');
+const upstream = new URL(process.env.DEVSPACE_BRIDGE_UPSTREAM);
+const port = Number(process.env.DEVSPACE_BRIDGE_PORT);
 const localOrigin = `http://127.0.0.1:${port}`;
 const resource = new URL('/mcp', upstream).toString();
 let client, oauth, accessToken = '', refreshToken = '', expiry = 0;
@@ -3285,7 +3414,7 @@ async function main() {
 main().catch((e) => { log(`ERROR=${e.message}`); process.exitCode = 1; });
 '@
     [IO.File]::WriteAllText($file, $js, (New-Object Text.UTF8Encoding($false)))
-    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
     $script:BridgeStdOut = Join-Path $LogDir "devspace-bridge-$stamp.stdout.log"
     $script:BridgeStdErr = Join-Path $LogDir "devspace-bridge-$stamp.stderr.log"
     $node = Get-CommandPath -Name 'node.exe'
@@ -3310,7 +3439,8 @@ main().catch((e) => { log(`ERROR=${e.message}`); process.exitCode = 1; });
             $tail = @(Get-Content -LiteralPath $script:BridgeStdOut -Tail 12 -ErrorAction SilentlyContinue) -join '; '
             throw "Локальный OAuth мост завершился. $tail"
         }
-        if (Test-LocalReady -Url ("http://127.0.0.1:{0}/readyz" -f $script:BridgePort)) {
+        $ownedListener = Get-NetTCPConnection -LocalPort $script:BridgePort -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.OwningProcess -eq $script:BridgeProcess.Id }
+        if ($ownedListener -and (Test-LocalReady -Url ("http://127.0.0.1:{0}/readyz" -f $script:BridgePort))) {
             Write-Ok 'Авторизация DevSpace подтверждена; OAuth bearer в памяти моста.'
             return
         }
@@ -3343,7 +3473,7 @@ function Start-SecureTunnel {
     $bridgeUrl = 'http://127.0.0.1:{0}/mcp' -f $script:BridgePort
     $health = 'http://127.0.0.1:{0}/readyz' -f $script:HealthPort
     if (-not $script:RuntimeKey) { throw 'Runtime API key отсутствует.' }
-    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
     $script:TunnelStdOut = Join-Path $LogDir "devspace-tunnel-$stamp.stdout.log"
     $script:TunnelStdErr = Join-Path $LogDir "devspace-tunnel-$stamp.stderr.log"
     $oldKey = [Environment]::GetEnvironmentVariable('CONTROL_PLANE_API_KEY','Process')
@@ -3356,14 +3486,14 @@ function Start-SecureTunnel {
         Save-RuntimeState
     } finally {
         [Environment]::SetEnvironmentVariable('CONTROL_PLANE_API_KEY', $oldKey,'Process')
-        $script:RuntimeKey = $null
     }
     for ($i = 0; $i -lt 45; $i++) {
         if ($script:TunnelProcess.HasExited) {
             Show-SecureTunnelLogs
             throw "tunnel-client завершился (exit $($script:TunnelProcess.ExitCode))."
         }
-        if (Test-LocalReady -Url $health) {
+        $ownedListener = Get-NetTCPConnection -LocalPort $script:HealthPort -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.OwningProcess -eq $script:TunnelProcess.Id }
+        if ($ownedListener -and (Test-LocalReady -Url $health)) {
             Write-Ok "Secure MCP Tunnel готов и опрашивает OpenAI: $TunnelId"
             return
         }
@@ -3392,20 +3522,63 @@ function Stop-SecureTunnel {
 function Start-DevSpaceSession {
     param([string]$Winget, $Settings)
     try {
-        # No public OAuth issuer: DevSpace OAuth is completed locally by the bridge.
-        Set-DevSpacePublicUrl -PublicOrigin ("http://127.0.0.1:{0}" -f $Port)
         if (-not (Test-DevSpaceAllowedRootsConfigured)) {
             throw 'Project Roots не настроены; запуск DevSpace остановлен.'
         }
-        Write-Step 'Диагностика DevSpace'
-        $doctorOk = Invoke-DevSpaceDoctor
-        if (-not $doctorOk) { throw 'DevSpace doctor сообщил ошибку. Исправьте её перед запуском.' }
-        Start-DevSpaceServerBackground
-        Start-DevSpaceOAuthBridge
-        Start-SecureTunnel -TunnelId $Settings.TunnelId
+        $usedPorts = @()
+        for ($attempt = 1; $attempt -le 5; $attempt++) {
+            $script:Port = Get-FreeLocalPort -Exclude $usedPorts
+            $usedPorts += $Port
+            Set-DevSpaceLocalEndpoint
+            Write-Step 'Диагностика DevSpace'
+            if (-not (Invoke-DevSpaceDoctor)) { throw 'DevSpace doctor сообщил ошибку. Исправьте её перед запуском.' }
+            $script:DevSpaceStdOut = $null
+            $script:DevSpaceStdErr = $null
+            try {
+                Start-DevSpaceServerBackground
+                break
+            } catch {
+                $conflict = (Test-PortConflictLogs -Paths @($script:DevSpaceStdOut, $script:DevSpaceStdErr)) -or ($_.Exception.Message -match 'Локальный порт .* занят или недоступен')
+                Stop-DevSpaceServerBackground
+                if (-not $conflict -or $attempt -eq 5) { throw }
+                Write-Warn "Порт DevSpace $Port недоступен. Выбираю другой порт."
+            }
+        }
+        for ($attempt = 1; $attempt -le 5; $attempt++) {
+            $script:BridgePort = Get-FreeLocalPort -Exclude $usedPorts
+            $usedPorts += $script:BridgePort
+            try {
+                Start-DevSpaceOAuthBridge
+                break
+            } catch {
+                $conflict = Test-PortConflictLogs -Paths @($script:BridgeStdOut, $script:BridgeStdErr)
+                Stop-SecureTunnel
+                if (-not $conflict -or $attempt -eq 5) { throw }
+                Write-Warn "Порт OAuth-моста $script:BridgePort недоступен. Выбираю другой порт."
+            }
+        }
+        for ($attempt = 1; $attempt -le 5; $attempt++) {
+            $script:HealthPort = Get-FreeLocalPort -Exclude $usedPorts
+            $usedPorts += $script:HealthPort
+            try {
+                Start-SecureTunnel -TunnelId $Settings.TunnelId
+                break
+            } catch {
+                $conflict = Test-PortConflictLogs -Paths @($script:TunnelStdOut, $script:TunnelStdErr)
+                if ($script:TunnelProcess -and -not $script:TunnelProcess.HasExited) {
+                    [void](Stop-ProcessTreeTargeted -ProcessId ([int]$script:TunnelProcess.Id) -Label 'DevSpace Secure Tunnel' -Quiet)
+                }
+                $script:TunnelProcess = $null
+                Save-RuntimeState
+                if (-not $conflict -or $attempt -eq 5) { throw }
+                Write-Warn "Порт панели туннеля $script:HealthPort недоступен. Выбираю другой порт."
+            }
+        }
+        $script:RuntimeKey = $null
         Show-ConnectionCard -TunnelId $Settings.TunnelId
         return (Show-RunningServerMenu -TunnelId $Settings.TunnelId)
     } finally {
+        $script:RuntimeKey = $null
         Stop-SecureTunnel
         Stop-DevSpaceServerBackground
     }
